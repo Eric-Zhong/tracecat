@@ -56,15 +56,16 @@ pnpm install
 cd ..
 ```
 
-如果 `pnpm install` 报 `ERR_PNPM_CMD_SHIM_READ_MANIFEST` 或 `untrusted mount point`，原因通常是本机 pnpm 12 自动切换到项目固定的 `pnpm@10.30.3` 时读不到 `%LOCALAPPDATA%\pnpm\package-manager-store`。可临时绕过：
+项目已移除 `packageManager` 版本锁定，直接使用当前安装的 pnpm。
 
-```powershell
-cd frontend
-pnpm install --pm-on-fail=ignore
-cd ..
-```
+为兼容 pnpm 12，`frontend/pnpm-workspace.yaml` 现在承担这些配置：
 
-更彻底的办法是安装/使用项目固定版本 `pnpm@10.30.3`。
+- `nodeLinker: hoisted`：避免符号链接导致的 `untrusted mount point`（os error 448）
+- `minimumReleaseAge: 10080`：从 `.npmrc` 迁移来的 7 天冷却期
+- `allowBuilds`：`@parcel/watcher`、`core-js`、`esbuild` 允许运行构建脚本
+- 原 `package.json` 里的 `pnpm.overrides` / `pnpm.peerDependencyRules` 也已迁到该文件
+
+这样 `pnpm install` 可以直接完成，不需要额外参数。
 
 ## 3. 生成并编辑本地配置
 
