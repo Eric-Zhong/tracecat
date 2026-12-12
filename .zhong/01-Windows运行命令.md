@@ -49,7 +49,7 @@ node --version
 # 需要 >=22；当前 v24.22.0 已满足，无需切换
 
 uv python install 3.12
-uv sync
+uv sync --frozen
 
 cd frontend
 pnpm install
@@ -66,6 +66,119 @@ cd ..
 - 原 `package.json` 里的 `pnpm.overrides` / `pnpm.peerDependencyRules` 也已迁到该文件
 
 这样 `pnpm install` 可以直接完成，不需要额外参数。
+
+### 2.1 `uv sync` 加速（重要，已验证思路）
+
+本仓库的 `pyproject.toml` 使用相对时间冷却期：
+
+```toml
+exclude-newer = "7 days"
+```
+
+`uv.lock` 里对应记录为：
+
+```toml
+exclude-newer-span = "P7D"
+```
+
+这意味着“7 天前”这个截止时间会随时间变化。直接执行 `uv sync` 容易触发锁文件刷新/重新解析，因此会明显变慢。当前本机 `uv 0.13.14` 已支持这个配置，不需要改 `pyproject.toml`；之前说过先不要修这个配置，仍按该决定执行。
+
+日常同步一律优先使用：
+
+```powershell
+cd <仓库根目录>
+uv sync --frozen
+```
+
+`--frozen` 表示直接使用现有 `uv.lock`，不更新锁文件。不要用 `--locked` 来加速：它仍会检查 lockfile 是否保持不变，通常更慢。
+
+只有确实改了依赖、需要重新生成锁文件时才执行：
+
+```powershell
+uv lock
+uv sync --frozen
+```
+
+如果只想跑服务、不需要 pytest/ruff/ty 等开发工具：
+
+```powershell
+uv sync --frozen --no-dev
+```
+
+如果跑测试但不需要 `lint` 组里的 `ty`、`types-boto3` 等类型检查依赖：
+
+```powershell
+uv sync --frozen --no-group lint
+```
+
+当前 `dev` 组通过 `{include-group = "lint"}` 包含了 `lint` 组，所以 `--no-group lint` 可以少装一部分工具。
+
+除非明确需要，不要使用这些会强制变慢的参数：
+
+```powershell
+--upgrade
+--refresh
+--reinstall
+--no-cache
+```
+
+可选：提高并发。PowerShell 当前会话有效：
+
+```powershell
+$env:UV_CONCURRENT_DOWNLOADS = "32"
+$env:UV_CONCURRENT_INSTALLS = "16"
+$env:UV_CONCURRENT_BUILDS = "8"
+uv sync --frozen
+```
+
+如果代理或镜像容易被打爆，把 `UV_CONCURRENT_DOWNLOADS` 降到 `16`。
+
+可选：检查和清理缓存。当前观察到的缓存目录是：
+
+```text
+C:\Users\zhong\AppData\Local\uv\cache
+```
+
+```powershell
+uv cache dir
+uv cache size
+uv cache prune
+```
+
+不要把 `UV_CACHE_DIR` 指到网络盘、OneDrive 同步目录或机械盘；不要使用 `--no-cache`。
+
+可选：网络慢或超时较多时，设置镜像、代理和超时。示例中的镜像地址请替换成实际可用的地址：
+
+```powershell
+$env:UV_DEFAULT_INDEX = "https://<your-mirror>/simple"
+$env:ALL_PROXY = "http://<proxy-host>:<proxy-port>"
+$env:UV_HTTP_TIMEOUT = "120"
+$env:UV_HTTP_CONNECT_TIMEOUT = "30"
+$env:UV_HTTP_RETRIES = "5"
+$env:UV_SYSTEM_CERTS = "true"
+uv sync --frozen
+```
+
+注意：`--frozen` 时 uv 会优先使用 `uv.lock` 里已有的包地址，所以换镜像对已锁定的包不一定立即生效；要完全切到镜像，通常需要重新执行 `uv lock`。
+
+排查慢在哪一步：
+
+```powershell
+uv sync --frozen -v
+```
+
+按输出大致判断：
+
+- resolving / lock 刷新：优先确认是否漏了 `--frozen`
+- downloading：换更快镜像/代理，调 `UV_CONCURRENT_DOWNLOADS`
+- building：调 `UV_CONCURRENT_BUILDS`
+- installing：调 `UV_CONCURRENT_INSTALLS`，确认 `.venv` 和缓存都在本地 SSD
+
+只想看同步计划、不改环境时：
+
+```powershell
+uv sync --frozen --dry-run
+```
 
 ## 3. 生成并编辑本地配置
 
@@ -90,6 +203,15 @@ powershell -ExecutionPolicy Bypass -File .\env.ps1
 - 首个 superadmin 邮箱
 
 脚本执行完后，继续手工编辑 `.env` 中的数据库地址和密码。
+
+### 数据库选择
+
+- 未设置 `TRACECAT__DB_URI` 时，代码默认值是 `postgresql+psycopg://postgres:postgres@postgres_db:5432/postgres`，见 `tracecat/config.py:345-348`。
+- `postgres_db` 是 Docker Compose 的服务名，Windows 原生运行时解析不了，所以必须显式设置 `TRACECAT__DB_URI`。
+- 数据库名就是 URI 最后一段：默认 `/postgres`；本实验用 `/tracecat`，需先在 PostgreSQL 中建好这个库并启用 pgvector。
+- `TRACECAT__POSTGRES_USER` / `TRACECAT__POSTGRES_PASSWORD` 只是 `.env.example` 里拼接默认 URI 用的；一旦直接写了 `TRACECAT__DB_URI`，以 URI 为准。
+- `TRACECAT__DB_SSLMODE` 建议显式写；代码默认是 `require`，`.env.example` 是 `disable`。
+- Temporal dev server 用独立 SQLite 文件，不使用这个 PostgreSQL。
 
 编辑根目录 `.env`，关键项如下。真实密码只写在这里：
 
